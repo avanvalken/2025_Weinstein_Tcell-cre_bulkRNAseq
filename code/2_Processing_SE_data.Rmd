@@ -1,0 +1,799 @@
+---
+title: "Untitled"
+output:
+  html_document:
+    code_folding: hide
+date: "2025-08-17"
+---
+
+```{r setup, include=FALSE}
+library(SummarizedExperiment)
+library(tidyverse)
+library(TBSignatureProfiler)
+#library(singleCellTK)
+library(cowplot)
+library(patchwork)
+library(TBSignatureProfiler)
+library(umap)
+library(limma)
+library(ComplexHeatmap)
+library(DT)
+library(ggrepel)
+library(DESeq2)
+library(pheatmap)
+library(org.Mm.eg.db)
+library(AnnotationDbi)
+library(DESeq2)
+library(VennDiagram)
+
+
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+# Load data
+```{r}
+datapath <- file.path("data/rsubread_outs")
+
+se <- readRDS(file.path(datapath, "T_Cre_SE.RDS"))
+se$cell_type <- se$celltype
+se$celltype <- NULL
+se$cre_status <- se$cre_type
+se$cre_type <- NULL
+```
+
+# Processing {.tabset}
+## keep only protein coding genes  {.tabset}
+```{r}
+
+
+# Suppose your rownames(se) are Ensembl IDs
+gene_info <- AnnotationDbi::select(org.Mm.eg.db,
+                                   keys = rownames(se),
+                                   columns = c("GENENAME", "GENETYPE"),
+                                   keytype = "SYMBOL")
+
+# Match back to your SummarizedExperiment
+rowData(se)$GENETYPE <- gene_info$GENETYPE[match(rownames(se), gene_info$SYMBOL)]
+
+# Filter only protein coding
+#se <- se[rowData(se)$GENETYPE == "protein-coding", ]
+```
+
+## keep only variable genes {.tabset}
+```{r}
+# Want to have 5% present rate
+se <- se[apply(assay(se,"counts") != 0, 1, mean)>.2,] 
+
+# add assays (log2, counts_per_million, log_counts_cpm)
+se <- mkAssay(se, log=T)
+names(assays(se))
+```
+
+
+# Dimension Reduction {.tabset}
+```{r, include=FALSE}
+outs <- file.path("outs")
+dimension_reduction_outs <- file.path(outs, "dimension_reduction" )
+dir.create(dimension_reduction_outs)
+```
+
+## PCA {.tabset}
+```{r, include=FALSE}
+outs <- file.path(dimension_reduction_outs, "pca" )
+dir.create(outs)
+```
+
+### plot
+```{r}
+assay_type <- "log_counts_cpm"
+# Extract expression matrix
+mat <- assay(se, assay_type)
+
+# Do PCA on transposed matrix (samples as rows)
+pca <- prcomp(t(mat), scale. = TRUE)
+
+# Build a dataframe for plotting
+
+df <- data.frame(pca$x[,1:2], colData(se))
+
+# Plot with ggplot2
+ggplot(df, aes(x = PC1, y = PC2, color = cell_type, shape = cre_status)) +
+  geom_point(size = 3, alpha = 0.8) +
+  labs(title = "PCA of bulk RNA-seq",
+       x = paste0("PC1 (", round(summary(pca)$importance[2,1]*100, 1), "%)"),
+       y = paste0("PC2 (", round(summary(pca)$importance[2,2]*100, 1), "%)")) +
+  theme_classic()
+```
+
+```{r, include=FALSE}
+ggsave(file.path(outs, "pca.svg"), width=5, height=5)
+ggsave(file.path(outs, "pca.png"), width=5, height=5)
+```
+
+
+## UMAP {.tabset}
+```{r, include=FALSE}
+outs <- file.path(dimension_reduction_outs, "umap" )
+dir.create(outs)
+```
+
+### plot
+```{r}
+set.seed(1)
+indata <- se
+assay_type = "log_counts_cpm"
+
+set.seed(1)
+umap_out <- umap(t(assay(indata,assay_type)))
+
+embedding <- as.data.frame(umap_out$layout)
+embedding$cre_status <- as.factor(indata$cre_status) 
+embedding$cell_type <- as.factor(indata$cell_type)
+
+
+g <- ggplot(embedding, aes(x=V1, y=V2, color=cell_type, shape=cre_status, label = colnames(assay(indata,assay_type)))) + geom_point(size=3) + xlab("UMAP 1") + 
+  ylab("UMAP 2") + 
+  theme(plot.title = element_text(hjust = 0.5)) 
+
+plot(g)
+```
+
+```{r, include=FALSE}
+ggsave(file.path(outs, "umap.svg"), width=5, height=5)
+ggsave(file.path(outs, "umap.png"), width=5, height=5)
+```
+
+
+# Differential Expression {.tabset}
+## limma {.tabset}
+```{r, include=FALSE}
+diffex_outs <- file.path(outs, "differential_expression" , "limma")
+dir.create(diffex_outs, recursive=T)
+```
+
+### Cre status by all cell_types {.tabset}
+```{r, include=FALSE}
+outs <- file.path(diffex_outs, "CreP_vs_CreN_con_cell_type")
+dir.create(outs)
+```
+
+#### sig-genes {.tabset}
+```{r}
+indata <- se
+diffex_test <- "CreP_vs_CreN_con_cell_type"
+
+# matrix for differential expression
+designMat <- model.matrix(~factor(cre_status) + factor(cell_type), data=colData(indata))
+
+colnames(designMat)
+colnames(designMat) <- c("Intercept", "CreP","Tfh", "Th1")
+
+head(designMat)
+
+fit <- lmFit(assay(indata, "log_counts_cpm"), designMat)
+
+# Difference in expression between Failures and controls 
+
+contrast.matrixNut<- makeContrasts(CreP, levels = designMat)
+fitNut <- contrasts.fit(fit,contrast.matrixNut)
+fitNut <- eBayes(fitNut)
+limmaResNut <- topTable(fitNut, adjust.method = "BH", n = Inf, sort.by = "P")
+
+
+dim(limmaResNut[limmaResNut$adj.P.Val <0.05,])
+#table(colData(indata)$subjtype)
+
+new_hist_padjval_100breaks <- hist(limmaResNut$adj.P.Val, breaks=100)
+new_hist_pval_100breaks <- hist(limmaResNut$P.Value, breaks=100)
+##shows spike near 0
+
+sig_limmaResNut <- limmaResNut[limmaResNut$adj.P.Val <0.05,]
+sig_limmaResNut <- sig_limmaResNut[order(sig_limmaResNut$adj.P.Val),]
+```
+
+#### plot heatmap
+```{r, include=FALSE}
+
+```
+
+```{r, include=FALSE}
+# save
+# png(file.path(outs, "heatmap.png"), width=5, height = 5, units = "in", res = 300)
+# g
+# dev.off()
+# png(file.path(outs, "heatmap.svg"), width=5, height = 5, units = "in", res = 300)
+# g
+# dev.off()
+
+```
+
+
+### Cre status by Th1 {.tabset}
+```{r, include=FALSE}
+outs <- file.path(diffex_outs, "CreP_vs_CreN_Th1")
+dir.create(outs)
+```
+
+
+#### sig genes {.tabset}
+```{r}
+indata <- se[,colData(se)$cell_type=="Th1"]
+diffex_test <- "CreP_vs_CreN_con_cell_type"
+
+# matrix for differential expression
+designMat <- model.matrix(~factor(cre_status), data=colData(indata))
+
+colnames(designMat)
+colnames(designMat) <- c("Intercept", "CreP")
+
+head(designMat)
+
+fit <- lmFit(assay(indata, "log_counts_cpm"), designMat)
+
+# Difference in expression between Failures and controls 
+
+contrast.matrixNut<- makeContrasts(CreP, levels = designMat)
+fitNut <- contrasts.fit(fit,contrast.matrixNut)
+fitNut <- eBayes(fitNut)
+limmaResNut <- topTable(fitNut, adjust.method = "BH", n = Inf, sort.by = "P")
+
+
+dim(limmaResNut[limmaResNut$adj.P.Val <0.05,])
+#table(colData(indata)$subjtype)
+
+new_hist_padjval_100breaks <- hist(limmaResNut$adj.P.Val, breaks=100)
+new_hist_pval_100breaks <- hist(limmaResNut$P.Value, breaks=100)
+##shows spike near 0
+
+sig_limmaResNut <- limmaResNut[limmaResNut$adj.P.Val <0.05,]
+sig_limmaResNut <- sig_limmaResNut[order(sig_limmaResNut$adj.P.Val),]
+```
+
+
+### Cre Status by Tfh  {.tabset}
+```{r, include=FALSE}
+outs <- file.path(diffex_outs, "CreP_vs_CreN_Tfh")
+dir.create(outs)
+```
+
+#### sig genes
+```{r}
+indata <- se[,colData(se)$cell_type=="Tfh"]
+diffex_test <- "CreP_vs_CreN_con_cell_type"
+
+# matrix for differential expression
+designMat <- model.matrix(~factor(cre_status), data=colData(indata))
+
+colnames(designMat)
+colnames(designMat) <- c("Intercept", "CreP")
+
+head(designMat)
+
+fit <- lmFit(assay(indata, "log_counts_cpm"), designMat)
+
+# Difference in expression between Failures and controls 
+
+contrast.matrixNut<- makeContrasts(CreP, levels = designMat)
+fitNut <- contrasts.fit(fit,contrast.matrixNut)
+fitNut <- eBayes(fitNut)
+limmaResNut <- topTable(fitNut, adjust.method = "BH", n = Inf, sort.by = "P")
+
+
+dim(limmaResNut[limmaResNut$adj.P.Val <0.05,])
+#table(colData(indata)$subjtype)
+
+new_hist_padjval_100breaks <- hist(limmaResNut$adj.P.Val, breaks=100)
+new_hist_pval_100breaks <- hist(limmaResNut$P.Value, breaks=100)
+##shows spike near 0
+
+sig_limmaResNut <- limmaResNut[limmaResNut$adj.P.Val <0.05,]
+sig_limmaResNut <- sig_limmaResNut[order(sig_limmaResNut$adj.P.Val),]
+```
+
+### Cre status by nonTfh_cells {.tabset}
+```{r, include=FALSE}
+outs <- file.path(diffex_outs, "CreP_vs_CreN_nonTfh")
+dir.create(outs)
+```
+#### sig genes
+```{r}
+indata <- se[,colData(se)$cell_type=="nonTfh"]
+diffex_test <- "CreP_vs_CreN_con_cell_type"
+
+# matrix for differential expression
+designMat <- model.matrix(~factor(cre_status), data=colData(indata))
+
+colnames(designMat)
+colnames(designMat) <- c("Intercept", "CreP")
+
+head(designMat)
+
+fit <- lmFit(assay(indata, "log_counts_cpm"), designMat)
+
+# Difference in expression between Failures and controls 
+
+contrast.matrixNut<- makeContrasts(CreP, levels = designMat)
+fitNut <- contrasts.fit(fit,contrast.matrixNut)
+fitNut <- eBayes(fitNut)
+limmaResNut <- topTable(fitNut, adjust.method = "BH", n = Inf, sort.by = "P")
+
+
+dim(limmaResNut[limmaResNut$adj.P.Val <0.05,])
+#table(colData(indata)$subjtype)
+
+new_hist_padjval_100breaks <- hist(limmaResNut$adj.P.Val, breaks=100)
+new_hist_pval_100breaks <- hist(limmaResNut$P.Value, breaks=100)
+##shows spike near 0
+
+sig_limmaResNut <- limmaResNut[limmaResNut$adj.P.Val <0.05,]
+sig_limmaResNut <- sig_limmaResNut[order(sig_limmaResNut$adj.P.Val),]
+```
+
+
+
+
+
+
+## Diffex DeSEQ2 {.tabset}
+```{r, include=FALSE}
+# path to save
+outs <- file.path("outs/differential_expression/deseq2_outs")
+dir.create(outs, recursive = T)
+# make group variable              
+se$group <- factor(paste0(se$cell_type, "_", se$cre_status))
+
+# Make sure the base level for Cre status is 'CreN'
+se$cre_status <- as.factor(se$cre_status)
+se$cre_status <- relevel(se$cre_status, "CreN")
+```
+
+### Creat DESeq2 object
+```{r, include=F}
+
+
+# Create the DESeqDataSet object
+# The design formula models the additive effects of cell_type and cre_status,
+# plus the interaction term which captures the unique effect of cre_status
+# within each cell_type.
+dds <- DESeqDataSet(se, design = ~ group)
+# Run the DESeq pipeline to normalize and test for differential expression
+dds <- DESeq(dds)
+
+```
+
+
+```{r}
+# This contrast vector is formatted as:
+# c("cell type interaction term", "level of interest", "reference level")
+# It's comparing the Cre-positive vs. Cre-negative effect specifically for Cell Type 1
+res_Tfh <- results(dds, contrast = c("group", "Tfh_CreP", "Tfh_CreN"))
+summary(res_Tfh)
+# NonTfh
+res_nonTfh <- results(dds, contrast = c("group", "nonTfh_CreP", "nonTfh_CreN"))
+summary(res_nonTfh)
+
+# Th1
+res_Th1 <- results(dds, contrast = c("group", "Th1_CreP", "Th1_CreN"))
+summary(res_Th1)
+```
+
+
+
+```{r}
+# Let's define the significance thresholds
+padj_threshold <- 0.05
+log2FC_threshold <- 1 # A log2FC of 1 means a 2-fold change
+
+# Get significant genes for each comparison
+sig_genes_Tfh <- rownames(res_Tfh[which(res_Tfh$padj < padj_threshold & abs(res_Tfh$log2FoldChange) > log2FC_threshold), ])
+sig_genes_Tfh.df <- res_Tfh[which(res_Tfh$padj < padj_threshold & abs(res_Tfh$log2FoldChange) > log2FC_threshold), ]
+write.csv(sig_genes_Tfh.df, file.path(outs, "sig_genes_Tfh.csv"))
+
+sig_genes_nonTfh <- rownames(res_nonTfh[which(res_nonTfh$padj < padj_threshold & abs(res_nonTfh$log2FoldChange) > log2FC_threshold), ])
+sig_genes_nonTfh.df <- res_nonTfh[which(res_nonTfh$padj < padj_threshold & abs(res_nonTfh$log2FoldChange) > log2FC_threshold), ]
+write.csv(sig_genes_nonTfh.df, file.path(outs, "sig_genes_nonTfh.csv"))
+
+
+sig_genes_Th1 <- rownames(res_Th1[which(res_Th1$padj < padj_threshold & abs(res_Th1$log2FoldChange) > log2FC_threshold), ])
+sig_genes_Th1.df <- res_Th1[which(res_Th1$padj < padj_threshold & abs(res_Th1$log2FoldChange) > log2FC_threshold), ]
+write.csv(sig_genes_Th1.df, file.path(outs, "sig_genes_Th1.csv"))
+
+# You can check how many genes are significant for each cell type
+length(sig_genes_Tfh)
+length(sig_genes_nonTfh)
+length(sig_genes_Th1)
+```
+```{r}
+# Apply the VST transformation to your DESeqDataSet object
+vsd <- vst(dds, blind = FALSE)
+
+# Get the matrix of transformed counts
+vsd_counts <- assay(vsd)
+```
+
+```{r, include=FALSE}
+# Heatmap for Tfh significant genes
+
+# Subset the data for the significant Tfh genes
+vsd_Tfh_heatmap <- vsd_counts[sig_genes_Tfh, ]
+
+# Create a data frame for the column annotations (cell type and Cre status)
+annotation_df <- as.data.frame(colData(dds)[, c("cell_type", "cre_status")])
+
+# Plot the heatmap
+pheatmap(vsd_Tfh_heatmap,
+         cluster_rows = TRUE, # Cluster similar genes
+         show_rownames = FALSE, # Hide gene names if there are too many
+         cluster_cols = FALSE, # Don't reorder columns
+         annotation_col = annotation_df, # Add the labels you want to see
+         main = "Tfh Significant Genes (CreP vs CreN)")
+
+
+# ----------------------------------------------------
+# Heatmap for nonTfh significant genes
+# ----------------------------------------------------
+vsd_nonTfh_heatmap <- vsd_counts[sig_genes_nonTfh, ]
+
+pheatmap(vsd_nonTfh_heatmap,
+         cluster_rows = TRUE,
+         show_rownames = FALSE,
+         cluster_cols = FALSE,
+         annotation_col = annotation_df,
+         main = "nonTfh Significant Genes (CreP vs CreN)")
+
+# ----------------------------------------------------
+# Heatmap for Th1 significant genes
+# ----------------------------------------------------
+vsd_Th1_heatmap <- vsd_counts[sig_genes_Th1, ]
+
+pheatmap(vsd_Th1_heatmap,
+         cluster_rows = TRUE,
+         show_rownames = FALSE,
+         cluster_cols = FALSE,
+         annotation_col = annotation_df,
+         main = "Th1 Significant Genes (CreP vs CreN)")
+```
+
+
+```{r, include=FALSE}
+# Identify the columns (samples) for the nonTfh group
+n_cols <- which(colData(dds)$cell_type == "nonTfh")
+
+# Subset the VSD count matrix and annotation data
+vsd_nonTfh_heatmap <- vsd_counts[sig_genes_nonTfh, n_cols]
+annotation_nonTfh <- as.data.frame(colData(dds)[n_cols, c("cell_type", "cre_status")])
+
+# Plot the focused heatmap
+pheatmap(vsd_nonTfh_heatmap,
+         cluster_rows = TRUE,
+         show_rownames = FALSE,
+         cluster_cols = FALSE,
+         annotation_col = annotation_nonTfh,
+         main = "nonTfh Significant Genes (CreP vs CreN)")
+```
+
+```{r, include=FALSE}
+# Identify the columns (samples) for the Th1 group
+# h_cols <- which(colData(dds)$cell_type == "Th1")
+# 
+# # Subset the VSD count matrix and annotation data
+# vsd_Th1_heatmap <- vsd_counts[sig_genes_Th1, h_cols]
+# annotation_Th1 <- as.data.frame(colData(dds)[h_cols, c("cell_type", "cre_status")])
+# 
+# # Plot the focused heatmap
+# pheatmap(vsd_Th1_heatmap,
+#          cluster_rows = TRUE,
+#          show_rownames = FALSE,
+#          cluster_cols = FALSE,
+#          annotation_col = annotation_Th1,
+#          main = "Th1 Significant Genes (CreP vs CreN)")
+```
+
+
+### Tfh CreP vs CreN heatmap
+```{r}
+# Find the indices of the Tfh samples
+t_cols <- which(colData(dds)$cell_type == "Tfh")
+
+# Within the Tfh samples, find the CreN and CreP samples
+t_cren_cols <- which(colData(dds)$cre_status == "CreN" & colData(dds)$cell_type == "Tfh")
+t_crep_cols <- which(colData(dds)$cre_status == "CreP" & colData(dds)$cell_type == "Tfh")
+
+# Combine them in the desired order (CreN first, then CreP)
+ordered_t_cols <- c(t_cren_cols, t_crep_cols)
+
+
+library(pheatmap)
+
+# Get the VSD counts and annotation for the ordered Tfh samples
+vsd_Tfh_heatmap <- vsd_counts[sig_genes_Tfh, ordered_t_cols]
+annotation_Tfh <- as.data.frame(colData(dds)[ordered_t_cols, c("cell_type", "cre_status")])
+
+# Scale the data for plotting
+scaled_Tfh_heatmap <- t(scale(t(vsd_Tfh_heatmap)))
+
+# Plot the heatmap with the reordered columns
+g <- pheatmap(scaled_Tfh_heatmap,
+         cluster_rows = TRUE,
+         show_rownames = FALSE,
+         cluster_cols = FALSE,
+         annotation_col = annotation_Tfh,
+         main = "Scaled Heatmap of Tfh Significant Genes (CreN vs CreP)",
+         color = colorRampPalette(c("blue", "white", "red"))(50))
+g
+```
+
+```{r, include=FALSE}
+outs <- file.path("outs/differential_expression/deseq2_outs/heatmaps")
+dir.create(outs)
+
+png(filename = file.path(outs, "Tfh_CrePvsCreN.png"), width=4, height=4, res = 300, units="in")
+g
+dev.off()
+
+svg(filename = file.path(outs, "Tfh_CrePvsCreN.svg"), width=4, height=4)
+g
+dev.off()
+
+```
+
+### Th1 CreP vs CreN heatmap
+```{r}
+# Find the indices of the Th1 samples
+t_cols <- which(colData(dds)$cell_type == "Th1")
+
+# Within the Th1 samples, find the CreN and CreP samples
+t_cren_cols <- which(colData(dds)$cre_status == "CreN" & colData(dds)$cell_type == "Th1")
+t_crep_cols <- which(colData(dds)$cre_status == "CreP" & colData(dds)$cell_type == "Th1")
+
+# Combine them in the desired order (CreN first, then CreP)
+ordered_t_cols <- c(t_cren_cols, t_crep_cols)
+
+
+library(pheatmap)
+
+# Get the VSD counts and annotation for the ordered Th1 samples
+vsd_Th1_heatmap <- vsd_counts[sig_genes_Th1, ordered_t_cols]
+annotation_Th1 <- as.data.frame(colData(dds)[ordered_t_cols, c("cell_type", "cre_status")])
+
+# Scale the data for plotting
+scaled_Th1_heatmap <- t(scale(t(vsd_Th1_heatmap)))
+
+# Plot the heatmap with the reordered columns
+g <- pheatmap(scaled_Th1_heatmap,
+         cluster_rows = TRUE,
+         show_rownames = FALSE,
+         cluster_cols = FALSE,
+         annotation_col = annotation_Th1,
+         main = "Scaled Heatmap of Th1 Significant Genes (CreN vs CreP)",
+         color = colorRampPalette(c("blue", "white", "red"))(50))
+g
+```
+```{r}
+outs <- file.path("outs/differential_expression/deseq2_outs/heatmaps")
+dir.create(outs)
+
+png(filename = file.path(outs, "Th1_CrePvsCreN.png"), width=4, height=4, res = 300, units="in")
+g
+dev.off()
+
+svg(filename = file.path(outs, "Th1_CrePvsCreN.svg"), width=4, height=4)
+g
+dev.off()
+
+```
+
+
+### nonTfh CreP vs CreN
+```{r}
+# Find the indices of the Th1 samples
+t_cols <- which(colData(dds)$cell_type == "nonTfh")
+
+# Within the nonTfh samples, find the CreN and CreP samples
+t_cren_cols <- which(colData(dds)$cre_status == "CreN" & colData(dds)$cell_type == "nonTfh")
+t_crep_cols <- which(colData(dds)$cre_status == "CreP" & colData(dds)$cell_type == "nonTfh")
+
+# Combine them in the desired order (CreN first, then CreP)
+ordered_t_cols <- c(t_cren_cols, t_crep_cols)
+
+
+library(pheatmap)
+
+# Get the VSD counts and annotation for the ordered nonTfh samples
+vsd_nonTfh_heatmap <- vsd_counts[sig_genes_nonTfh, ordered_t_cols]
+annotation_nonTfh <- as.data.frame(colData(dds)[ordered_t_cols, c("cell_type", "cre_status")])
+
+# Scale the data for plotting
+scaled_nonTfh_heatmap <- t(scale(t(vsd_nonTfh_heatmap)))
+
+# Plot the heatmap with the reordered columns
+pheatmap(scaled_nonTfh_heatmap,
+         cluster_rows = TRUE,
+         show_rownames = T,
+         cluster_cols = FALSE,
+         annotation_col = annotation_nonTfh,
+         main = "Scaled Heatmap of nonTfh Significant Genes (CreN vs CreP)",
+         color = colorRampPalette(c("blue", "white", "red"))(50))
+
+```
+
+```{r, include=FALSE}
+# outs <- file.path("outs/differential_expression/deseq2_outs/heatmaps")
+# dir.create(outs)
+
+png(filename = file.path(outs, "nonTfh_CrePvsCreN.png"), width=4, height=4, res = 300, units="in")
+g
+dev.off()
+
+svg(filename = file.path(outs, "nonTfh_CrePvsCreN.svg"), width=4, height=4)
+g
+dev.off()
+
+```
+
+
+# Volcano plots {.tabset}
+```{r}
+outs <- file.path("outs/differential_expression/deseq2_outs/volcano_plots")
+dir.create(outs)
+```
+
+## Tfh {.tabset}
+```{r}
+
+# Convert results to a data frame and add gene names as a column
+res_Tfh_df <- as.data.frame(res_Tfh) %>%
+  tibble::rownames_to_column("gene")
+
+# Add a column for significance and direction
+res_Tfh_df <- res_Tfh_df %>%
+  mutate(
+    sig = case_when(
+      padj < 0.05 & log2FoldChange > 1 ~ "Up-regulated",
+      padj < 0.05 & log2FoldChange < -1 ~ "Down-regulated",
+      TRUE ~ "Not significant"
+    )
+  )
+
+# Create the volcano plot
+g <- ggplot(res_Tfh_df, aes(x = log2FoldChange, y = -log10(padj))) +
+  geom_point(aes(color = sig), alpha = 0.6) +
+  scale_color_manual(values = c("Up-regulated" = "red", "Down-regulated" = "blue", "Not significant" = "gray")) +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") + # Add adjusted p-value cutoff line
+  geom_vline(xintercept = c(-1, 1), linetype = "dashed", color = "black") + # Add log2FC cutoff lines
+  labs(
+    title = "Tfh Volcano Plot (CreP vs CreN)",
+    x = "Log2 Fold Change",
+    y = "-Log10 Adjusted p-value",
+    color = "Significance"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+g
+```
+
+```{r, include=FALSE}
+ggsave(file.path(outs, "tfh_creP_vs_creN.png"),plot=g, width=4, height=4)
+ggsave(file.path(outs, "tfh_creP_vs_creN.svg"),plot=g, width=4, height=4)
+
+```
+
+## nonTfh {.tabset}
+```{r}
+res_nonTfh_df <- as.data.frame(res_nonTfh) %>%
+  tibble::rownames_to_column("gene")
+
+res_nonTfh_df <- res_nonTfh_df %>%
+  mutate(
+    sig = case_when(
+      padj < 0.05 & log2FoldChange > 1 ~ "Up-regulated",
+      padj < 0.05 & log2FoldChange < -1 ~ "Down-regulated",
+      TRUE ~ "Not significant"
+    )
+  )
+
+g <- ggplot(res_nonTfh_df, aes(x = log2FoldChange, y = -log10(padj))) +
+  geom_point(aes(color = sig), alpha = 0.6) +
+  scale_color_manual(values = c("Up-regulated" = "red", "Down-regulated" = "blue", "Not significant" = "gray")) +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") +
+  geom_vline(xintercept = c(-1, 1), linetype = "dashed", color = "black") +
+  labs(
+    title = "nonTfh Volcano Plot (CreP vs CreN)",
+    x = "Log2 Fold Change",
+    y = "-Log10 Adjusted p-value",
+    color = "Significance"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+g
+```
+
+
+```{r, include=FALSE}
+ggsave(file.path(outs, "nonTfh_creP_vs_creN.png"),plot=g, width=4, height=4)
+ggsave(file.path(outs, "nonTfh_creP_vs_creN.svg"),plot=g, width=4, height=4)
+
+```
+
+## Th1 {.tabset}
+```{r}
+res_Th1_df <- as.data.frame(res_Th1) %>%
+  tibble::rownames_to_column("gene")
+
+res_Th1_df <- res_Th1_df %>%
+  mutate(
+    sig = case_when(
+      padj < 0.05 & log2FoldChange > 1 ~ "Up-regulated",
+      padj < 0.05 & log2FoldChange < -1 ~ "Down-regulated",
+      TRUE ~ "Not significant"
+    )
+  )
+
+g <- ggplot(res_Th1_df, aes(x = log2FoldChange, y = -log10(padj))) +
+  geom_point(aes(color = sig), alpha = 0.6) +
+  scale_color_manual(values = c("Up-regulated" = "red", "Down-regulated" = "blue", "Not significant" = "gray")) +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") +
+  geom_vline(xintercept = c(-1, 1), linetype = "dashed", color = "black") +
+  labs(
+    title = "Th1 Volcano Plot (CreP vs CreN)",
+    x = "Log2 Fold Change",
+    y = "-Log10 Adjusted p-value",
+    color = "Significance"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+g
+```
+```{r, include=FALSE}
+ggsave(file.path(outs, "Th1_creP_vs_creN.png"),plot=g, width=4, height=4)
+ggsave(file.path(outs, "Th1_creP_vs_creN.svg"),plot=g, width=4, height=4)
+
+```
+
+# Venn {.tabset}
+```{r}
+
+outs <- file.path(datapath, "differential_expression/deseq2_outs", "venn")
+dir.create(outs, recursive = T, showWarnings = F)
+# Put your three lists of significant genes into a list object
+gene_lists <- list(
+  Tfh = sig_genes_Tfh,
+  nonTfh = sig_genes_nonTfh,
+  Th1 = sig_genes_Th1
+)
+
+# Create the Venn diagram
+# The function will generate a file, so it won't appear directly in the plot pane
+venn.plot <- venn.diagram(
+  x = gene_lists,
+  category.names = c("Tfh", "nonTfh", "Th1"),
+  filename = file.path(outs, "Venn_Diagram_Significant_Genes.png"),
+  output = T,
+  width=1200, 
+  height=1200,
+  resolution=300,
+  # Customizing the appearance
+  scaled = FALSE, # Set to FALSE for a non-proportional Venn, which is often clearer
+  fill = c("skyblue", "pink", "lightgreen"),
+  cat.col = c("blue", "red", "darkgreen"),
+  cex = 0.5,
+  cat.cex = 1,
+  main = "Overlap of Significant Genes"
+)
+
+# A message to let you know the plot has been created
+print("Venn diagram saved to Venn_Diagram_Significant_Genes.png")
+```
+```{r, echo=FALSE, fig.cap="Venn Diagram of differentially expressed genes", out.width = '50%'}
+knitr::include_graphics(file.path(outs, "Venn_Diagram_Significant_Genes.png"))
+```
+
+
+
+
+# SessionInfo
+```{r}
+sessionInfo()
+```
+

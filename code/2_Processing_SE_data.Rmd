@@ -412,86 +412,8 @@ vsd <- vst(dds, blind = FALSE)
 vsd_counts <- assay(vsd)
 ```
 
-```{r, include=FALSE}
-# Heatmap for Tfh significant genes
 
-# Subset the data for the significant Tfh genes
-vsd_Tfh_heatmap <- vsd_counts[sig_genes_Tfh, ]
-
-# Create a data frame for the column annotations (cell type and Cre status)
-annotation_df <- as.data.frame(colData(dds)[, c("cell_type", "cre_status")])
-
-# Plot the heatmap
-pheatmap(vsd_Tfh_heatmap,
-         cluster_rows = TRUE, # Cluster similar genes
-         show_rownames = FALSE, # Hide gene names if there are too many
-         cluster_cols = FALSE, # Don't reorder columns
-         annotation_col = annotation_df, # Add the labels you want to see
-         main = "Tfh Significant Genes (CreP vs CreN)")
-
-
-# ----------------------------------------------------
-# Heatmap for nonTfh significant genes
-# ----------------------------------------------------
-vsd_nonTfh_heatmap <- vsd_counts[sig_genes_nonTfh, ]
-
-pheatmap(vsd_nonTfh_heatmap,
-         cluster_rows = TRUE,
-         show_rownames = FALSE,
-         cluster_cols = FALSE,
-         annotation_col = annotation_df,
-         main = "nonTfh Significant Genes (CreP vs CreN)")
-
-# ----------------------------------------------------
-# Heatmap for Th1 significant genes
-# ----------------------------------------------------
-vsd_Th1_heatmap <- vsd_counts[sig_genes_Th1, ]
-
-pheatmap(vsd_Th1_heatmap,
-         cluster_rows = TRUE,
-         show_rownames = FALSE,
-         cluster_cols = FALSE,
-         annotation_col = annotation_df,
-         main = "Th1 Significant Genes (CreP vs CreN)")
-```
-
-
-```{r, include=FALSE}
-# Identify the columns (samples) for the nonTfh group
-n_cols <- which(colData(dds)$cell_type == "nonTfh")
-
-# Subset the VSD count matrix and annotation data
-vsd_nonTfh_heatmap <- vsd_counts[sig_genes_nonTfh, n_cols]
-annotation_nonTfh <- as.data.frame(colData(dds)[n_cols, c("cell_type", "cre_status")])
-
-# Plot the focused heatmap
-pheatmap(vsd_nonTfh_heatmap,
-         cluster_rows = TRUE,
-         show_rownames = FALSE,
-         cluster_cols = FALSE,
-         annotation_col = annotation_nonTfh,
-         main = "nonTfh Significant Genes (CreP vs CreN)")
-```
-
-```{r, include=FALSE}
-# Identify the columns (samples) for the Th1 group
-# h_cols <- which(colData(dds)$cell_type == "Th1")
-# 
-# # Subset the VSD count matrix and annotation data
-# vsd_Th1_heatmap <- vsd_counts[sig_genes_Th1, h_cols]
-# annotation_Th1 <- as.data.frame(colData(dds)[h_cols, c("cell_type", "cre_status")])
-# 
-# # Plot the focused heatmap
-# pheatmap(vsd_Th1_heatmap,
-#          cluster_rows = TRUE,
-#          show_rownames = FALSE,
-#          cluster_cols = FALSE,
-#          annotation_col = annotation_Th1,
-#          main = "Th1 Significant Genes (CreP vs CreN)")
-```
-
-
-### Tfh CreP vs CreN heatmap
+### Tfh CreP vs CreN heatmap {.tabset}
 ```{r}
 # Find the indices of the Tfh samples
 t_cols <- which(colData(dds)$cell_type == "Tfh")
@@ -502,9 +424,6 @@ t_crep_cols <- which(colData(dds)$cre_status == "CreP" & colData(dds)$cell_type 
 
 # Combine them in the desired order (CreN first, then CreP)
 ordered_t_cols <- c(t_cren_cols, t_crep_cols)
-
-
-library(pheatmap)
 
 # Get the VSD counts and annotation for the ordered Tfh samples
 vsd_Tfh_heatmap <- vsd_counts[sig_genes_Tfh, ordered_t_cols]
@@ -538,7 +457,7 @@ dev.off()
 
 ```
 
-### Th1 CreP vs CreN heatmap
+### Th1 CreP vs CreN heatmap {.tabset}
 ```{r}
 # Find the indices of the Th1 samples
 t_cols <- which(colData(dds)$cell_type == "Th1")
@@ -549,9 +468,6 @@ t_crep_cols <- which(colData(dds)$cre_status == "CreP" & colData(dds)$cell_type 
 
 # Combine them in the desired order (CreN first, then CreP)
 ordered_t_cols <- c(t_cren_cols, t_crep_cols)
-
-
-library(pheatmap)
 
 # Get the VSD counts and annotation for the ordered Th1 samples
 vsd_Th1_heatmap <- vsd_counts[sig_genes_Th1, ordered_t_cols]
@@ -585,7 +501,7 @@ dev.off()
 ```
 
 
-### nonTfh CreP vs CreN
+### nonTfh CreP vs CreN {.tabset}
 ```{r}
 # Find the indices of the Th1 samples
 t_cols <- which(colData(dds)$cell_type == "nonTfh")
@@ -596,9 +512,6 @@ t_crep_cols <- which(colData(dds)$cre_status == "CreP" & colData(dds)$cell_type 
 
 # Combine them in the desired order (CreN first, then CreP)
 ordered_t_cols <- c(t_cren_cols, t_crep_cols)
-
-
-library(pheatmap)
 
 # Get the VSD counts and annotation for the ordered nonTfh samples
 vsd_nonTfh_heatmap <- vsd_counts[sig_genes_nonTfh, ordered_t_cols]

@@ -33,13 +33,18 @@ knitr::opts_chunk$set(echo = TRUE)
 
 # Load data
 ```{r}
-datapath <- file.path("data/rsubread_outs")
+datapath <- file.path("data/rsubread_outs_mm10")
 
 se <- readRDS(file.path(datapath, "T_Cre_SE.RDS"))
 se$cell_type <- se$celltype
 se$celltype <- NULL
-se$cre_status <- se$cre_type
-se$cre_type <- NULL
+
+
+# remove outliers
+outliers <- c("5_Th1CreP1_S5", "4_TfhCreN1_S4")
+
+se <- se[!which(colnames(se) %in% outliers),]
+
 ```
 
 # Processing {.tabset}

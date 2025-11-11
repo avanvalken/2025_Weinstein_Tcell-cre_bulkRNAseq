@@ -43,7 +43,7 @@ se$celltype <- NULL
 # remove outliers
 outliers <- c("5_Th1CreP1_S5", "4_TfhCreN1_S4")
 
-se <- se[!which(colnames(se) %in% outliers),]
+se <- se[,setdiff(colnames(se), outliers)]
 
 ```
 
@@ -62,7 +62,7 @@ gene_info <- AnnotationDbi::select(org.Mm.eg.db,
 rowData(se)$GENETYPE <- gene_info$GENETYPE[match(rownames(se), gene_info$SYMBOL)]
 
 # Filter only protein coding
-#se <- se[rowData(se)$GENETYPE == "protein-coding", ]
+se <- se[rowData(se)$GENETYPE == "protein-coding", ]
 ```
 
 ## keep only variable genes {.tabset}
@@ -130,7 +130,7 @@ indata <- se
 assay_type = "log_counts_cpm"
 
 set.seed(1)
-umap_out <- umap(t(assay(indata,assay_type)))
+umap_out <- umap(t(assay(indata,assay_type)), n_neighbors=3)
 
 embedding <- as.data.frame(umap_out$layout)
 embedding$cre_status <- as.factor(indata$cre_status) 
@@ -526,13 +526,13 @@ annotation_nonTfh <- as.data.frame(colData(dds)[ordered_t_cols, c("cell_type", "
 scaled_nonTfh_heatmap <- t(scale(t(vsd_nonTfh_heatmap)))
 
 # Plot the heatmap with the reordered columns
-pheatmap(scaled_nonTfh_heatmap,
-         cluster_rows = TRUE,
-         show_rownames = T,
-         cluster_cols = FALSE,
-         annotation_col = annotation_nonTfh,
-         main = "Scaled Heatmap of nonTfh Significant Genes (CreN vs CreP)",
-         color = colorRampPalette(c("blue", "white", "red"))(50))
+# pheatmap(scaled_nonTfh_heatmap,
+#          cluster_rows = TRUE,
+#          show_rownames = T,
+#          cluster_cols = FALSE,
+#          annotation_col = annotation_nonTfh,
+#          main = "Scaled Heatmap of nonTfh Significant Genes (CreN vs CreP)",
+#          color = colorRampPalette(c("blue", "white", "red"))(50))
 
 ```
 
@@ -540,13 +540,13 @@ pheatmap(scaled_nonTfh_heatmap,
 # outs <- file.path("outs/differential_expression/deseq2_outs/heatmaps")
 # dir.create(outs)
 
-png(filename = file.path(outs, "nonTfh_CrePvsCreN.png"), width=4, height=4, res = 300, units="in")
-g
-dev.off()
-
-svg(filename = file.path(outs, "nonTfh_CrePvsCreN.svg"), width=4, height=4)
-g
-dev.off()
+# png(filename = file.path(outs, "nonTfh_CrePvsCreN.png"), width=4, height=4, res = 300, units="in")
+# g
+# dev.off()
+# 
+# svg(filename = file.path(outs, "nonTfh_CrePvsCreN.svg"), width=4, height=4)
+# g
+# dev.off()
 
 ```
 
